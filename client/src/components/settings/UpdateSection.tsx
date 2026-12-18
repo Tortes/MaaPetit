@@ -1,4 +1,3 @@
-import { invoke } from '@tauri-apps/api/core';
 import { replaceHostProxy } from '@/services/configService';
 import { flushSaveConfigAsync } from '@/stores/appStore';
 import { apiGet, apiPost } from '@/utils/backendApi';
@@ -36,6 +35,7 @@ import { getInterfaceLangKey } from '@/i18n';
 import { detectPlatform, isTauri } from '@/utils/paths';
 import { InstallErrorAlert, ReleaseNotes, DownloadProgressBar } from '../UpdateInfoCard';
 import {
+  installMacUpdate, cancelMacUpdate, clearMacInstallFailure,
   startUpdateDownload,
   applyUpdateAndRestart,
   checkForUpdateNow,
@@ -484,6 +484,8 @@ export function UpdateSection() {
 
   // 检查更新
   const handleCheckUpdate = async () => {
+    if (installStatus === 'installing' || updateCheckLoading) return;
+    clearMacInstallFailure();
     if (!(projectInterface?.mirrorchyan_rid || projectInterface?.github) || !projectInterface?.version) {
       addDebugLog('未配置更新来源或 version，无法检查更新');
       return;
@@ -546,19 +548,6 @@ export function UpdateSection() {
   }
 
   const macUpdating = installStatus === 'installing';
-  const installMac = async () => {
-    if (!updateInfo?.hasUpdate || macUpdating) return;
-    const state = useAppStore.getState();
-    state.setInstallStatus('installing');
-    state.setInstallError(null);
-    try {
-      await flushSaveConfigAsync();
-      await invoke('install_mac_update', { version: updateInfo.versionName });
-    } catch (error) {
-      state.setInstallError(String(error));
-      state.setInstallStatus('failed');
-    }
-  };
   const currentPlatform = detectPlatform(backendOS || undefined);
   const platformCanInstall = platformHasInstallableUpdate(backendOS || undefined);
 
@@ -584,18 +573,24 @@ export function UpdateSection() {
 
       {/* macOS 需用户主动安装完整应用包 */}
       {isDesktop && !platformCanInstall && (
-        <div className="flex items-start gap-2 rounded-[8px] border border-border bg-bg-secondary px-3 py-2 text-xs leading-5 text-text-secondary">
+        <div className="flex flex-wrap items-start gap-2 rounded-[8px] border border-border bg-bg-secondary px-3 py-2 text-xs leading-5 text-text-secondary">
           <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-text-muted" aria-hidden="true" />
-          <span>
+          <span className="flex-1 min-w-40">
             {currentPlatform === 'macos'
               ? t('mirrorChyan.platformNoPackageMacOS')
               : t('mirrorChyan.platformNoPackage')}
           </span>
           {currentPlatform === 'macos' && updateInfo?.hasUpdate && (
-            <button type="button" disabled={macUpdating} onClick={installMac}
+            <button type="button" disabled={macUpdating || updateCheckLoading} onClick={installMacUpdate}
               className="mp-btn mp-btn-sm mp-btn-primary shrink-0" aria-busy={macUpdating}>
               {macUpdating && <Loader2 className="w-4 h-4 animate-spin" />}
               {t('mirrorChyan.macInstall')} {updateInfo.versionName}
+              {macUpdating && downloadProgress && ` · ${Math.floor(downloadProgress.progress)}%`}
+            </button>
+          )}
+          {currentPlatform === 'macos' && macUpdating && downloadProgress && downloadProgress.progress < 100 && (
+            <button type="button" className="mp-btn mp-btn-sm shrink-0" onClick={cancelMacUpdate}>
+              {t('common.cancel')}
             </button>
           )}
         </div>
@@ -641,7 +636,7 @@ export function UpdateSection() {
                 <button
                   type="button"
                   onClick={handleCheckUpdate}
-                  disabled={updateCheckLoading}
+                  disabled={updateCheckLoading || macUpdating}
                   className="mp-btn mp-btn-sm disabled:opacity-50"
                 >
                   {updateCheckLoading ? (

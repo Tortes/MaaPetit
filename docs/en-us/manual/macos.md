@@ -35,7 +35,7 @@ Key configuration retains semantic actions and Windows VK values; the native bou
 
 Bundled resources live in `MaaPetit.app/Contents/Resources/runtime`. Configuration, account state, fishing statistics and logs remain in `~/Library/Application Support/MXU`, preserving the older native client's data location. The client passes this directory to helpers through `MAAPETIT_DATA_DIR`; standalone source checkouts remain portable.
 
-Check for updates in Settings. When a release is available, stop tasks and click “Update now”. MaaPetit downloads the official ARM64 DMG from GitHub, checks its SHA-256, verifies bundle signature integrity and version, then quits, replaces the entire app and restarts. Run from a writable Applications directory. If needed, replace the app manually using the DMG. Settings remain in `~/Library/Application Support/MXU`.
+Check for updates in Settings. When a release is available, stop tasks and click “Update now”. MaaPetit downloads the official ARM64 DMG from GitHub, checks its SHA-256, verifies bundle signature integrity and version, then quits, replaces the entire app and restarts. You can cancel the download until installation begins. Run from a writable Applications directory. If replacement fails, check App Management under Privacy & Security. After restarting, you may need to grant Screen Recording and Accessibility again. If needed, replace the app manually using the DMG. Settings remain in `~/Library/Application Support/MXU`.
 
 ## Build
 
