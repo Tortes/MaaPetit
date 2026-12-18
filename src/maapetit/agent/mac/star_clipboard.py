@@ -3,13 +3,13 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from contextlib import contextmanager, nullcontext
-import sys
 from typing import Any
 
 from maapetit.agent.mac.window import AppKit
 from maapetit.agent.star_clipboard import ClipboardNotice
 
 _TEXT = "public.utf8-plain-text"
+_PLAIN = {_TEXT, "public.utf16-external-plain-text", "com.apple.traditional-mac-plain-text", "NSStringPboardType"}
 _TRANSIENT = "org.nspasteboard.TransientType"
 
 
@@ -34,13 +34,15 @@ class MacTextClipboard:
                 raise ClipboardNotice("无法确认剪贴板内容，已取消拜访。")
             return None
         if len(items) == 1:
-            types = set(items[0].types())
+            types = set(items[0].types() or ())
             if _TEXT in types:
                 value = items[0].stringForType_(_TEXT)
                 if value is None:
                     raise ClipboardNotice("无法读取剪贴板文本。")
                 # Already contains the code: use it without changing any formats.
-                if value == expected or types == {_TEXT}:
+                if value == expected or types <= _PLAIN:
+                    if len(value) > 524288 or len(value.encode("utf-16-le")) > 1024 * 1024:
+                        raise ClipboardNotice("剪贴板文本过长，请先保存并复制一段短文本。")
                     return str(value)
         raise ClipboardNotice("剪贴板含非纯文本或多个项目，请先保存并复制一段纯文本后重试。")
 
@@ -70,13 +72,16 @@ class MacTextClipboard:
             yield before
             return
         sequence = self._write(text, transient=True, previous=previous)
+        active: BaseException | None = None
         try:
             if self.board.changeCount() != sequence or self.snapshot(expected=text) != text:
                 raise ClipboardNotice("未能确认剪贴板内容，已取消拜访。")
             yield sequence
+        except BaseException as exc:
+            active = exc
+            raise
         finally:
             # A newer copy wins, even if the text happens to be identical.
-            active = sys.exception()
             try:
                 if self.board.changeCount() == sequence:
                     self._write(previous)
