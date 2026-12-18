@@ -415,3 +415,58 @@ def test_macos_visit_restores_private_pasteboard_before_submit():
         assert observed == ["ABCD1234", "previous"]
     finally:
         board.releaseGlobally()
+
+
+def mac_input_runtime():
+    rt = Mock(stopped=False, controller=Mock(spec=star.MacController))
+    rt.find_text.return_value = None
+    return rt
+
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_mac_empty_paste_types_once_and_verifies_before_visit(verified):
+    rt = mac_input_runtime()
+    empty = screen()
+    full = screen(8, True)
+    rt.capture.side_effect = [empty] * 10 + [screen(i) for i in range(8)] + [full, full, empty * 0]
+    cb = fake_clipboard()
+    with (
+        patch.object(star, "TextClipboard", return_value=cb),
+        patch.object(star, "_matches_target", return_value=verified) as verify,
+        patch.object(star, "_wait_for_arrival", return_value=True) as arrival,
+    ):
+        assert star.visit_by_star_code(rt, "abcd1234") is verified
+    verify.assert_called_once()
+    assert [c.args[0] for c in rt.press_key.call_args_list] == [ord(c) for c in "ABCD1234"] + ([] if verified else ["Esc"])
+    assert [c.args for c in rt.click.call_args_list] == [(860, 339), (505, 339)] + ([(640, 487)] if verified else [])
+    assert arrival.call_count == int(verified)
+    assert "ABCD1234" not in str(rt.log.call_args_list)
+    rt.sleep.assert_any_call(.55)
+
+
+def test_mac_partial_paste_never_appends_and_closes_known_panels():
+    rt = mac_input_runtime()
+    rt.capture.side_effect = [screen()] * 2 + [screen(3)] * 8 + [screen() * 0]
+    rt.find_text.return_value = Mock(score=.95)
+    with patch.object(star, "TextClipboard", return_value=fake_clipboard()):
+        assert not star.visit_by_star_code(rt, "abcd1234")
+    assert [c.args for c in rt.click.call_args_list] == [(860, 339)]
+    assert [c.args for c in rt.press_key.call_args_list] == [("Esc",), ("Esc",)]
+
+
+def test_mac_late_paste_or_lost_panel_stops_keyboard():
+    for changed in [screen(8, True), screen() * 0]:
+        rt = mac_input_runtime()
+        rt.capture.side_effect = [screen(), screen(), changed]
+        assert not star._type_empty_row(rt, "ABCD1234", ((860, 339), (640, 487)), lambda: False)
+        assert [c.args for c in rt.press_key.call_args_list] == [(ord("A"),)]
+
+
+def test_mac_cancel_during_paste_delay_sends_no_input():
+    rt = mac_input_runtime()
+    rt.capture.return_value = screen()
+    rt.sleep.side_effect = TaskStopped("cancel")
+    with patch.object(star, "TextClipboard", return_value=fake_clipboard()), pytest.raises(TaskStopped):
+        star.visit_by_star_code(rt, "abcd1234")
+    rt.press_key.assert_not_called()
+    rt.click.assert_not_called()

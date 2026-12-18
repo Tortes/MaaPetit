@@ -13,6 +13,7 @@ import numpy as np
 from maapetit.agent.daily.runtime import Runtime, RESOURCE
 from maapetit.agent.game_view import GameViewport
 from maapetit.agent.img_types import Frame
+from maapetit.agent.mac.controller import MacController
 from maapetit.agent.ort_ctypes import create_ort_session
 from maapetit.agent.star_clipboard import ClipboardNotice
 from maapetit.agent.task_control import active_session, task_time
@@ -219,13 +220,64 @@ def visit_by_star_code(runtime: Runtime, star_code: str, *, expired: Callable[[]
     session = active_session()
     runtime.allow_background = False
     try:
-        return _submit_visit(runtime, star_code, expired=expired)
+        success = _submit_visit(runtime, star_code, expired=expired)
+        if not success and isinstance(runtime.controller, MacController) and not runtime.stopped and not expired():
+            _close_failed_panel(runtime, expired)
+        return success
     finally:
         runtime.allow_background = background
         if session is not None:
             # A failed caller must not attach the private panel to diagnostics.
             session.evidence.release_frame()
             session.set_allow_background(background)
+
+
+def _close_failed_panel(rt: Runtime, expired: Callable[[], bool]) -> None:
+    """Only dismiss UI we can still identify. Esc can first blur a focused field."""
+    for _ in range(3):
+        if rt.stopped or expired():
+            return
+        frame = rt.capture()
+        if panel(frame) is None:
+            entry = rt.find_text(("星空码", "星旅码"), roi=(0, 400, 490, 320), frame=frame, exact=True)
+            if entry and entry.score >= .80 and not rt.stopped and not expired():
+                rt.press_key("Esc", post_delay=.45)
+            return
+        if rt.stopped or expired() or not rt.press_key("Esc", post_delay=.45):
+            return
+
+
+def _type_empty_row(rt: Runtime, code: str, controls: tuple[Point, Point], expired: Callable[[], bool]) -> bool:
+    """One keyboard attempt, only after releasing the clipboard and confirming an empty row."""
+    paste, visit = controls
+    first_x = visit[0] - round(135 * (paste[0] - visit[0]) / 220)
+    if rt.stopped or expired():
+        return False
+    frame = rt.capture()
+    if panel(frame) != controls or filled_cells(frame, *controls):
+        return False
+    rt.log("粘贴后输入框仍为空，尝试逐位键盘输入。")
+    if rt.stopped or expired() or not rt.click(first_x, paste[1], post_delay=.22):
+        return False
+    for index, char in enumerate(code):
+        # Stop on late paste, a missed key, a changed dialog or task cancellation.
+        for _ in range(4):
+            if rt.stopped or expired():
+                return False
+            frame = rt.capture()
+            if panel(frame) != controls:
+                return False
+            occupied = [_filled(tile) for tile in _cell_ink(frame, *controls)]
+            if occupied == [True] * index + [False] * (8 - index):
+                break
+            if any(occupied[index:]):
+                return False
+            rt.sleep(.1)
+        else:
+            return False
+        if rt.stopped or expired() or not rt.press_key(ord(char), post_delay=.12):
+            return False
+    return True
 
 
 def _submit_visit(rt: Runtime, value: str, *, expired: Callable[[], bool]) -> bool:
@@ -243,9 +295,16 @@ def _submit_visit(rt: Runtime, value: str, *, expired: Callable[[], bool]) -> bo
     paste, target = buttons
     # The game replaces the whole row when its paste button is clicked.
     previous = _cell_ink(frame, paste, target)
+    native_mac = isinstance(rt.controller, MacController)
+    keyboard = False
     try:
         clipboard = TextClipboard()
         with clipboard.borrow(code):
+            if native_mac:
+                # Allow Wine to import the pasteboard before the in-game paste click.
+                rt.sleep(.55)
+                if expired() or rt.stopped or panel(rt.capture()) != buttons:
+                    return False
             if expired() or rt.stopped or not rt.click(*paste, post_delay=.32):
                 return False
             for attempt in range(7):
@@ -257,8 +316,10 @@ def _submit_visit(rt: Runtime, value: str, *, expired: Callable[[], bool]) -> bo
                     break
                 rt.sleep(.16)
             else:
-                rt.log("未确认粘贴成功或拜访按钮未启用。若无法核对已有星空码，请清空输入框后重试。")
-                return False
+                if not native_mac or controls != buttons or filled_cells(current, *buttons):
+                    rt.log("未确认粘贴成功或拜访按钮未启用。若无法核对已有星空码，请清空输入框后重试。")
+                    return False
+                keyboard = True
             with clipboard.opened():
                 # Ownership controls restoration, not whether the game pasted the
                 # requested text. A format change can bump the sequence by itself.
@@ -274,11 +335,21 @@ def _submit_visit(rt: Runtime, value: str, *, expired: Callable[[], bool]) -> bo
         return False
     if expired() or rt.stopped:
         return False
+    if keyboard:
+        if not _type_empty_row(rt, code, buttons, expired):
+            rt.log("未确认逐位输入成功，已停止拜访。")
+            return False
+        rt.sleep(.32)
+        if expired() or rt.stopped:
+            return False
     final = rt.capture()
     if controls is None or panel(final) != controls or not _paste_ready(final, controls, previous, verify=code) or rt.stopped:
         rt.log("拜访面板已变化，未发起拜访。")
         return False
-    if expired() or not rt.click(*controls[1], post_delay=0.0):
+    if keyboard and not _matches_target(_cell_ink(final, *controls), code):
+        rt.log("未能核对键盘输入的星空码，未发起拜访。")
+        return False
+    if expired() or rt.stopped or not rt.click(*controls[1], post_delay=0.0):
         return False
     return _wait_for_arrival(rt, expired=expired)
 
