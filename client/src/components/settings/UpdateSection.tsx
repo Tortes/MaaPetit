@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import { replaceHostProxy } from '@/services/configService';
 import { flushSaveConfigAsync } from '@/stores/appStore';
 import { apiGet, apiPost } from '@/utils/backendApi';
@@ -544,6 +545,20 @@ export function UpdateSection() {
     return null;
   }
 
+  const macUpdating = installStatus === 'installing';
+  const installMac = async () => {
+    if (!updateInfo?.hasUpdate || macUpdating) return;
+    const state = useAppStore.getState();
+    state.setInstallStatus('installing');
+    state.setInstallError(null);
+    try {
+      await flushSaveConfigAsync();
+      await invoke('install_mac_update', { version: updateInfo.versionName });
+    } catch (error) {
+      state.setInstallError(String(error));
+      state.setInstallStatus('failed');
+    }
+  };
   const currentPlatform = detectPlatform(backendOS || undefined);
   const platformCanInstall = platformHasInstallableUpdate(backendOS || undefined);
 
@@ -567,7 +582,7 @@ export function UpdateSection() {
         </button>
       </div>
 
-      {/* Linux / macOS 不走应用内静默覆盖升级：明确说明当前「检查更新」仅比对版本 */}
+      {/* macOS 需用户主动安装完整应用包 */}
       {isDesktop && !platformCanInstall && (
         <div className="flex items-start gap-2 rounded-[8px] border border-border bg-bg-secondary px-3 py-2 text-xs leading-5 text-text-secondary">
           <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-text-muted" aria-hidden="true" />
@@ -576,6 +591,13 @@ export function UpdateSection() {
               ? t('mirrorChyan.platformNoPackageMacOS')
               : t('mirrorChyan.platformNoPackage')}
           </span>
+          {currentPlatform === 'macos' && updateInfo?.hasUpdate && (
+            <button type="button" disabled={macUpdating} onClick={installMac}
+              className="mp-btn mp-btn-sm mp-btn-primary shrink-0" aria-busy={macUpdating}>
+              {macUpdating && <Loader2 className="w-4 h-4 animate-spin" />}
+              {t('mirrorChyan.macInstall')} {updateInfo.versionName}
+            </button>
+          )}
         </div>
       )}
 
@@ -703,7 +725,8 @@ export function UpdateSection() {
           updateInfo?.hasUpdate ||
           (!updateInfo?.hasUpdate && (errorText || githubErrorText))) && (
           <div className="px-4 py-3 border-t border-border bg-bg-canvas space-y-3">
-            {installStatus === 'failed' && installError && (
+            {installStatus === 'failed' && installError && (currentPlatform === 'macos' ?
+              <div role="alert" className="text-xs text-error break-all">{installError}</div> :
               <InstallErrorAlert
                 error={installError}
                 fallbackDir={installFallbackDir}
