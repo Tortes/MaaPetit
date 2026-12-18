@@ -488,6 +488,7 @@ class AutoRecoveryPhoneTests(TestCase):
         for enabled, code, platform, attempts in (
             (True, "", "win32", 0), (True, "12345678", "win32", 0), ("false", "ABCD1234", "win32", 0),
             (True, "ABCD1234", "linux", 0), (True, "ABCD1234", "win32", 1),
+            (True, "12345678", "darwin", 0), (True, "ABCD1234", "darwin", 1),
         ):
             runtime = self.make_runtime([])
             argv = SimpleNamespace(custom_action_param=json.dumps({"use_star_code": enabled, "star_code": code}))

@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from functools import lru_cache
 import re
+import sys
 import unicodedata
 
 import cv2
@@ -13,9 +14,14 @@ from maapetit.agent.daily.runtime import Runtime, RESOURCE
 from maapetit.agent.game_view import GameViewport
 from maapetit.agent.img_types import Frame
 from maapetit.agent.ort_ctypes import create_ort_session
-from maapetit.agent.star_clipboard import ClipboardNotice, TextClipboard
+from maapetit.agent.star_clipboard import ClipboardNotice
 from maapetit.agent.task_control import active_session, task_time
 from maapetit.agent.visit_status import has_visit_skip_prompt, star_visit_rejection, visit_status_text
+
+if sys.platform == "darwin":
+    from maapetit.agent.mac.star_clipboard import MacTextClipboard as TextClipboard
+else:
+    from maapetit.agent.star_clipboard import TextClipboard
 
 type Point = tuple[int, int]
 

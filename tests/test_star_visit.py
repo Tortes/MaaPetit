@@ -388,3 +388,30 @@ def test_star_visit_home_adapts_to_ultrawide_viewport():
     assert star._wait_for_arrival(rt)
     assert rt.capture.call_count == 2
     rt.press_key.assert_not_called()
+
+
+def test_macos_visit_restores_private_pasteboard_before_submit():
+    from maapetit.agent.mac.star_clipboard import AppKit, MacTextClipboard
+
+    if AppKit is None or star.TextClipboard is not MacTextClipboard:
+        pytest.skip("requires macOS PyObjC")
+    board = AppKit.NSPasteboard.pasteboardWithUniqueName()
+    try:
+        board.setString_forType_("previous", AppKit.NSPasteboardTypeString)
+        rt = Mock(stopped=False)
+        rt.capture.side_effect = [screen(), screen(8, True), screen(8, True)]
+        observed = []
+
+        def click(*args, **kwargs):
+            observed.append(board.stringForType_(AppKit.NSPasteboardTypeString))
+            return True
+
+        rt.click.side_effect = click
+        with (
+            patch.object(star, "TextClipboard", return_value=MacTextClipboard(board)),
+            patch.object(star, "_wait_for_arrival", return_value=True),
+        ):
+            assert star.visit_by_star_code(rt, "abcd1234")
+        assert observed == ["ABCD1234", "previous"]
+    finally:
+        board.releaseGlobally()
