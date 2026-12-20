@@ -54,8 +54,10 @@ def _door_template() -> tuple[Frame, Frame]:
     return cv2.cvtColor(image, cv2.COLOR_BGRA2GRAY), image[:, :, 3].copy()
 
 
-def return_home_icon(rt: Runtime, frame: Frame) -> Point | None:
+def return_home_icon(rt: Runtime, frame: Frame | None) -> Point | None:
     """Return the centre of the right-anchored door and arrow in normalized coordinates."""
+    if frame is None or not frame.size:
+        return None
     view = _viewport(rt)
     x, y, w, h = view.hud_roi(_RETURN_HOME_ROI)
     area = frame[y:y+h, x:x+w]
@@ -555,22 +557,10 @@ def _mac_paste(rt: Runtime, code: str, buttons: Controls, previous: list[Frame],
 def _wait_for_arrival(rt: Runtime, *, timeout: float = 90.0, expired: Callable[[], bool] = _no_deadline) -> bool:
     """Observe the one submitted request. Never resend or confirm unknown dialogs."""
     deadline = task_time.monotonic() + timeout
-    pending = False
+    pending_logged = False
     home_frames = 0
     while not expired() and not rt.stopped:
         frame = rt.capture()
-        # Direct arrivals may have no cutscene. Confirm the icon on two
-        # unobscured frames even when the small localized label is unreadable.
-        if return_home_icon(rt, frame) is not None and panel(frame, _viewport(rt)) is None:
-            if expired() or rt.stopped or task_time.monotonic() >= deadline:
-                return False
-            home_frames += 1
-            if home_frames >= 2:
-                rt.log("星空码拜访：已连续识别到回家图标。", kind="success")
-                return True
-            rt.sleep(.30)
-            continue
-        home_frames = 0
         # Mask the full code row (including scaled layouts) before invoking Maa OCR.
         # Toasts and the skip prompt are above this band.
         safe = frame.copy()
@@ -583,18 +573,28 @@ def _wait_for_arrival(rt: Runtime, *, timeout: float = 90.0, expired: Callable[[
         if reason:
             rt.log(f"星空码拜访失败：{reason}，不重复请求。", kind="failure")
             return False
-        if not pending and re.search(r"(?:访问|拜访)请求已(?:发出|发送)|已发送(?:访问|拜访)请求", text):
-            pending = True
+        pending = re.search(r"(?:访问|拜访)请求已(?:发出|发送)|已发送(?:访问|拜访)请求", text) is not None
+        if pending and not pending_logged:
+            pending_logged = True
             rt.log("星空码拜访：请求已发出，等待对方回应。", kind="waiting_response")
-        if panel(frame, _viewport(rt)) is None:
-            if has_visit_skip_prompt(labels):
-                if not rt.press_key("Esc", post_delay=.65) or rt.stopped:
-                    return False
-                rt.log("星空码拜访：已识别到达动画并跳过。", kind="success")
-                return True
+        # Guests can still see the previous planet's door while awaiting a response.
+        panel_closed = panel(frame, _viewport(rt)) is None
+        skip = panel_closed and has_visit_skip_prompt(labels)
+        home = panel_closed and not skip and not pending and return_home_icon(rt, frame) is not None
+        home_frames = home_frames + 1 if home else 0
+        if expired() or rt.stopped:
+            return False
         remaining = deadline - task_time.monotonic()
         if remaining <= 0:
             rt.log("星空码拜访：等待结果超时，未确认到达。请检查游戏提示，不重复请求。", kind="failure")
             return False
+        if skip:
+            if not rt.press_key("Esc", post_delay=.65) or rt.stopped:
+                return False
+            rt.log("星空码拜访：已识别到达动画并跳过。", kind="success")
+            return True
+        if home_frames >= 2:
+            rt.log("星空码拜访：已连续识别到回家图标。", kind="success")
+            return True
         rt.sleep(min(.30, remaining))
     return False
