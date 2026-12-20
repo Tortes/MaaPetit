@@ -37,10 +37,11 @@ def keyboard_frames():
     return [screen()] + [screen(i) for i in range(8)] + [screen(8, True)]
 
 
-@pytest.mark.parametrize("skip", ["跳过", "Skip"])
-def test_visit_by_keyboard(skip):
+@pytest.mark.parametrize("skip,guest", [("跳过", False), ("Skip", True)])
+def test_visit_by_keyboard(skip, guest):
     rt = Mock(stopped=False)
-    rt.capture.side_effect = keyboard_frames() + [screen(8, True), np.zeros_like(screen())]
+    arrival = home_screen(star.REFERENCE_VIEWPORT) if guest else np.zeros_like(screen())
+    rt.capture.side_effect = keyboard_frames() + [screen(8, True), arrival, arrival]
     rt.ocr.side_effect = [[OCRHit("请求已发出", (460, 165, 150, 25))],
                           [OCRHit("Esc", (1100, 30, 34, 20)), OCRHit(skip, (1150, 31, 48, 22))]]
     with patch.object(star, "_matches_target", return_value=True):
@@ -323,13 +324,31 @@ def test_rejection_after_pending_never_resends(message):
     rt.press_key.assert_not_called()
 
 
-def test_star_visit_unknown_prompt_times_out_without_input():
+@pytest.mark.parametrize("message,waiting_frames", [("访问请求已被拒绝", 0), ("星球人数已满", 2)])
+def test_guest_visit_rejection_overrides_existing_home_icon(message, waiting_frames):
     rt = Mock(stopped=False)
-    rt.capture.return_value = np.zeros_like(screen())
-    rt.ocr.return_value = [OCRHit("确认", (675, 460, 60, 20)), OCRHit("Esc 跳过", (210, 26, 110, 24)),
-                           OCRHit("拜访请求已发送", (480, 170, 220, 26))]
-    with patch.object(star.task_time, "monotonic", side_effect=[0, 0, 91]):
-        assert not star._wait_for_arrival(rt)
+    home = home_screen(star.REFERENCE_VIEWPORT)
+    box = (450, 165, 250, 25)
+    sent = [OCRHit("访问请求已发出", box)]
+    rt.capture.side_effect = keyboard_frames() + [home] * (waiting_frames + 2)
+    rt.ocr.side_effect = [sent] * waiting_frames + [[], [OCRHit(message, box)]]
+    with patch.object(star, "_matches_target", return_value=True):
+        assert not star.visit_by_star_code(rt, "ABCD1234")
+    assert rt.log.call_args.kwargs["kind"] == "failure"
+    assert rt.click.call_count == 2  # Focus the code row and submit once.
+    rt.press_key.assert_not_called()
+
+
+@pytest.mark.parametrize("guest", [False, True])
+def test_star_visit_unknown_prompt_times_out_without_input(guest):
+    rt = Mock(stopped=False)
+    rt.capture.return_value = home_screen(star.REFERENCE_VIEWPORT) if guest else np.zeros_like(screen())
+    rt.ocr.return_value = [OCRHit("确认", (675, 460, 60, 20)), OCRHit("Esc 跳过", (210, 26, 110, 24))]
+    waits = []
+    rt.sleep.side_effect = waits.append
+    with patch.object(star.task_time, "monotonic", lambda: sum(waits)):
+        assert not star._wait_for_arrival(rt, timeout=.1)
+    assert sum(waits) == .1
     assert "超时" in rt.log.call_args.args[0]
     rt.click.assert_not_called()
     rt.press_key.assert_not_called()
@@ -342,11 +361,10 @@ def test_star_visit_home_requires_two_consecutive_frames(size, x):
     rt = Mock(stopped=False, frame_viewport=view)
     home = home_screen(view, x)
     assert star.return_home_icon(rt, home)[0] == view.hud_x(x)
-    rt.capture.side_effect = [home, np.zeros_like(home), home, home]
-    rt.ocr.return_value = []
+    rt.capture.side_effect = [home, home, np.zeros_like(home), home, home]
+    rt.ocr.side_effect = [[OCRHit("拜访请求已发送", (480, 170, 220, 26))], [], [], [], []]
     assert star._wait_for_arrival(rt)
-    assert rt.capture.call_count == 4
-    assert rt.ocr.call_count == 1
+    assert rt.capture.call_count == 5
     rt.press_key.assert_not_called()
 
 
@@ -363,8 +381,10 @@ def test_local_code_check_rejects_wrong_or_uncertain_characters():
         assert not star._matches_target(cells, "ABCD1234")
 
 
-def test_wrong_position_and_plain_orange_do_not_match():
+def test_missing_dimmed_or_misplaced_home_icon_does_not_match():
     rt = Mock(stopped=False)
+    assert star.return_home_icon(rt, None) is None
+    assert star.return_home_icon(rt, np.empty((0, 0, 3), np.uint8)) is None
     frame = np.roll(home_screen(star.REFERENCE_VIEWPORT), 180, axis=0)
     frame[20:65, 847:889] = (80, 180, 248)
     assert star.return_home_icon(rt, frame) is None
