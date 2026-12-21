@@ -346,7 +346,16 @@ def test_star_visit_home_requires_two_consecutive_frames(size, x):
     rt.ocr.return_value = []
     assert star._wait_for_arrival(rt)
     assert rt.capture.call_count == 4
-    assert rt.ocr.call_count == 1
+    assert rt.ocr.call_count == 4
+    rt.press_key.assert_not_called()
+
+
+def test_old_home_icon_does_not_hide_visit_rejection():
+    rt = Mock(stopped=False)
+    rt.capture.return_value = home_screen(star.REFERENCE_VIEWPORT)
+    rt.ocr.side_effect = [[], [OCRHit("该星球正在建设中暂时无法拜访。", (445, 175, 250, 25))]]
+    assert not star._wait_for_arrival(rt)
+    assert rt.log.call_args.kwargs["kind"] == "failure"
     rt.press_key.assert_not_called()
 
 
